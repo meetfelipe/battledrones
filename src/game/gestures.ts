@@ -88,6 +88,95 @@ export function isHoldRelease(x0: number, y0: number, x1: number, y1: number): b
   return Math.hypot(x1 - x0, y1 - y0) <= TAP_SLOP_PX;
 }
 
+/** The parts of a WheelEvent the wheel reader needs. */
+export interface WheelInput {
+  deltaX: number;
+  deltaY: number;
+  /** WheelEvent.deltaMode: 0 pixels, 1 lines, 2 pages. */
+  deltaMode: number;
+  /** Set on a trackpad pinch (Chrome, Edge, Firefox), and on Ctrl+wheel. */
+  ctrlKey: boolean;
+  /** Legacy WheelEvent.wheelDeltaY (Chrome, Safari, Edge); absent elsewhere. */
+  wheelDeltaY?: number;
+}
+
+/**
+ * What a wheel event asks of the camera:
+ * - `pan`: a trackpad two-finger swipe; drag the map by (dx, dy) CSS px,
+ *   as a finger dragging the ground would (fed straight to rig.pan).
+ * - `pinch`: a trackpad pinch (or Ctrl+wheel); zoom by `factor` at once.
+ * - `step`: a mouse wheel notch; zoom one step in or out.
+ */
+export type WheelAction =
+  | { kind: "pan"; dx: number; dy: number }
+  | { kind: "pinch"; factor: number }
+  | { kind: "step"; zoomIn: boolean };
+
+/** Wheel events closer together than this belong to one gesture (one swipe, its momentum, one spin of the wheel). */
+export const WHEEL_GESTURE_MS = 250;
+/** CSS px per wheel "line" (deltaMode 1, Firefox's mouse wheel). */
+const LINE_PX = 16;
+/** Zoom sensitivity of a trackpad pinch: factor = exp(-deltaY × this). */
+const PINCH_ZOOM_PER_PX = 0.01;
+/** Largest pinch delta read from one event, so Ctrl+wheel on a mouse can't jump the zoom. */
+const PINCH_MAX_PX = 30;
+
+/**
+ * Tells a trackpad from a mouse wheel and turns each wheel event into a pan,
+ * a pinch or a zoom step. Browsers report both devices as wheel events:
+ *
+ * - A trackpad pinch arrives with ctrlKey set.
+ * - A trackpad swipe scrolls in pixels and often sideways (deltaX), and
+ *   Chrome and Safari report its legacy wheelDeltaY as exactly −3 × deltaY.
+ * - A mouse wheel scrolls in lines (Firefox) or in notches whose
+ *   wheelDeltaY is a multiple of 120, never −3 × deltaY.
+ *
+ * Once a gesture reads as a trackpad it stays one until the wheel goes quiet
+ * for WHEEL_GESTURE_MS, so a swipe that starts straight up or down still
+ * pans on every event, momentum included.
+ */
+export class WheelReader {
+  private lastTime = -Infinity;
+  private trackpad = false;
+
+  read(w: WheelInput, now: number): WheelAction | null {
+    const scale = w.deltaMode === 1 ? LINE_PX : w.deltaMode === 2 ? 800 : 1;
+    const dx = w.deltaX * scale;
+    const dy = w.deltaY * scale;
+    if (now - this.lastTime > WHEEL_GESTURE_MS) this.trackpad = false;
+    this.lastTime = now;
+
+    if (w.ctrlKey) {
+      if (dy === 0) return null;
+      const d = Math.max(-PINCH_MAX_PX, Math.min(PINCH_MAX_PX, dy));
+      return { kind: "pinch", factor: Math.exp(-d * PINCH_ZOOM_PER_PX) };
+    }
+    if (!this.trackpad) this.trackpad = looksLikeTrackpad(w);
+    if (this.trackpad) {
+      if (dx === 0 && dy === 0) return null;
+      return { kind: "pan", dx: -dx || 0, dy: -dy || 0 };
+    }
+    if (dy === 0) return null;
+    return { kind: "step", zoomIn: dy < 0 };
+  }
+
+  /** Forget the current gesture (the next event is classified afresh). */
+  reset(): void {
+    this.lastTime = -Infinity;
+    this.trackpad = false;
+  }
+}
+
+/** Does this one (non-pinch) wheel event look like a trackpad swipe? */
+export function looksLikeTrackpad(w: WheelInput): boolean {
+  if (w.deltaMode !== 0) return false; // lines or pages: a mouse wheel
+  if (w.deltaX !== 0) return true; // sideways scroll: a trackpad (or Shift+wheel, which pans too)
+  const legacy = w.wheelDeltaY;
+  if (legacy !== undefined && legacy !== 0) return Math.abs(legacy + 3 * w.deltaY) < 1;
+  // no legacy delta to compare (Firefox in pixel mode): fractional deltas are a trackpad's
+  return !Number.isInteger(w.deltaY);
+}
+
 type Mode = "idle" | "pending" | "pan" | "box" | "multi" | "mousepan";
 
 interface Tracked {

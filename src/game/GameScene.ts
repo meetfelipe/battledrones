@@ -13,7 +13,7 @@ import { sfx } from "./audio";
 import { Controller, ENEMY, PLAYER, type TapHit } from "./controller";
 import { applyOpenersCanonical, composeTick } from "./local-side";
 import { restoreWorld } from "./restore";
-import { GestureRecognizer, isHoldRelease, strandedPointers, type GesturePointer } from "./gestures";
+import { GestureRecognizer, WheelReader, isHoldRelease, strandedPointers, type GesturePointer } from "./gestures";
 import { announce } from "./announce";
 import { gameMode, matchOptions, unchartedMatch } from "./mode";
 import { music } from "./music";
@@ -1751,11 +1751,58 @@ export class GameScene {
       }
       this.gest.forget(gone, performance.now());
     };
+    // The wheel: a trackpad's two-finger swipe pans, its pinch zooms, and a
+    // mouse wheel's notches zoom in steps (see WheelReader in gestures.ts).
+    const wheels = new WheelReader();
+    /** Safari's trackpad pinch (gesturestart…gestureend) is under way: its scale, last seen. */
+    let safariPinch: number | null = null;
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.finale) return;
       const r = canvas.getBoundingClientRect();
-      this.gest.wheel(e.deltaY, e.clientX - r.left, e.clientY - r.top);
+      const sx = e.clientX - r.left;
+      const sy = e.clientY - r.top;
+      // (deltaMode first: Firefox reports pixels to a page that reads the deltas before it)
+      const deltaMode = e.deltaMode;
+      const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+      const act = wheels.read(
+        { deltaMode, deltaX: e.deltaX, deltaY: e.deltaY, ctrlKey: e.ctrlKey, wheelDeltaY: legacy },
+        performance.now()
+      );
+      if (!act) return;
+      if (act.kind === "pan") {
+        this.cine?.hold();
+        this.glide = null;
+        rig.pan(act.dx, act.dy);
+      } else if (act.kind === "pinch") {
+        if (safariPinch !== null) return; // (Safari's gesture events are zooming this pinch already)
+        this.cine?.hold();
+        rig.zoomAround(this.clampedZoom(rig.zoom * act.factor), sx, sy);
+        this.targetZoom = rig.zoom; // a pinch is immediate, like a touch pinch
+      } else {
+        this.gest.wheel(act.zoomIn ? -1 : 1, sx, sy);
+      }
+    };
+    // Safari (macOS) reports a trackpad pinch as gesture events, not Ctrl+wheel.
+    // On iOS the same events come with the fingers' own pointers, which the
+    // recognizer pinches with already: only a pinch with no fingers on the map counts.
+    type SafariGesture = Event & { scale: number; clientX: number; clientY: number };
+    const gesturestart = (e: Event) => {
+      if (fingers.size > 0 || this.finale) return;
+      safariPinch = (e as SafariGesture).scale || 1;
+    };
+    const gesturechange = (e: Event) => {
+      if (safariPinch === null) return;
+      const g = e as SafariGesture;
+      if (!g.scale) return;
+      const r = canvas.getBoundingClientRect();
+      this.cine?.hold();
+      rig.zoomAround(this.clampedZoom((rig.zoom * g.scale) / safariPinch), g.clientX - r.left, g.clientY - r.top);
+      this.targetZoom = rig.zoom;
+      safariPinch = g.scale;
+    };
+    const gestureend = () => {
+      safariPinch = null;
     };
     canvas.addEventListener("pointerdown", down);
     canvas.addEventListener("pointermove", move);
@@ -1763,6 +1810,9 @@ export class GameScene {
     canvas.addEventListener("pointercancel", cancel);
     window.addEventListener("touchstart", touchstart, { capture: true, passive: true });
     canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("gesturestart", gesturestart);
+    canvas.addEventListener("gesturechange", gesturechange);
+    canvas.addEventListener("gestureend", gestureend);
 
     const typing = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -1815,6 +1865,9 @@ export class GameScene {
       canvas.removeEventListener("pointercancel", cancel);
       window.removeEventListener("touchstart", touchstart, { capture: true });
       canvas.removeEventListener("wheel", wheel);
+      canvas.removeEventListener("gesturestart", gesturestart);
+      canvas.removeEventListener("gesturechange", gesturechange);
+      canvas.removeEventListener("gestureend", gestureend);
       window.removeEventListener("keydown", keydown);
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", blur);

@@ -2332,7 +2332,9 @@ labels shorten ("Move", "Army") so everything stays on one row down to
 
 Left-click select (Shift+click adds or removes a unit), left-drag
 box-select (Shift+drag adds the box to the selection), right-click
-command, wheel zoom,
+command, wheel zoom (a mouse wheel zooms in steps; on a trackpad a
+two-finger swipe pans and a pinch zooms: `WheelReader` in `gestures.ts`
+tells the two apart),
 middle-drag or arrows/WASD pan, +/− zoom, P or Space pause, Q select army,
 Delete sell, Esc cancel/deselect, `.` game speed, J jump to the action,
 C cinematic camera (AI vs AI),

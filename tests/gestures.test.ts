@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { GestureRecognizer, STRAND_PX, TAP_SLOP_PX, isHoldRelease, strandedPointers } from "../src/game/gestures";
+import {
+  GestureRecognizer,
+  STRAND_PX,
+  TAP_SLOP_PX,
+  WHEEL_GESTURE_MS,
+  WheelReader,
+  isHoldRelease,
+  looksLikeTrackpad,
+  strandedPointers
+} from "../src/game/gestures";
 
 function makeCallbacks() {
   return {
@@ -275,5 +284,74 @@ describe("mouse gestures", () => {
   it("wheel zooms", () => {
     g.wheel(-120, 300, 200);
     expect(cb.onWheel).toHaveBeenCalledWith(-120, 300, 200);
+  });
+});
+
+describe("wheel: trackpad pans, pinch zooms, mouse wheel steps", () => {
+  const px = (deltaX: number, deltaY: number, extra: Partial<{ ctrlKey: boolean; wheelDeltaY: number }> = {}) => ({
+    deltaX,
+    deltaY,
+    deltaMode: 0,
+    ctrlKey: false,
+    ...extra
+  });
+
+  it("a trackpad swipe (Chrome/Safari: wheelDeltaY = -3 × deltaY) pans the map with the fingers", () => {
+    const w = new WheelReader();
+    expect(w.read(px(0, 12, { wheelDeltaY: -36 }), 0)).toEqual({ kind: "pan", dx: 0, dy: -12 });
+    expect(w.read(px(-5, 3, { wheelDeltaY: -9 }), 16)).toEqual({ kind: "pan", dx: 5, dy: -3 });
+  });
+
+  it("a sideways swipe pans, never zooms", () => {
+    const w = new WheelReader();
+    expect(w.read(px(20, 0), 0)).toEqual({ kind: "pan", dx: -20, dy: 0 });
+  });
+
+  it("a swipe stays a pan for the whole gesture, momentum included", () => {
+    const w = new WheelReader();
+    expect(w.read(px(4, 10), 0)?.kind).toBe("pan");
+    // later events of the same swipe: straight down, integer, no legacy delta
+    expect(w.read(px(0, 10), 16)?.kind).toBe("pan");
+    expect(w.read(px(0, 2), 200)?.kind).toBe("pan");
+  });
+
+  it("a pinch (ctrlKey) zooms in proportion to the pinch", () => {
+    const w = new WheelReader();
+    const out = w.read(px(0, -10, { ctrlKey: true }), 0);
+    expect(out?.kind).toBe("pinch");
+    if (out?.kind !== "pinch") return;
+    expect(out.factor).toBeCloseTo(Math.exp(0.1));
+    const back = w.read(px(0, 10, { ctrlKey: true }), 16);
+    if (back?.kind !== "pinch") throw new Error("expected pinch");
+    expect(back.factor).toBeLessThan(1);
+  });
+
+  it("Ctrl + a big mouse notch zooms a bounded amount", () => {
+    const w = new WheelReader();
+    const out = w.read(px(0, 100, { ctrlKey: true }), 0);
+    if (out?.kind !== "pinch") throw new Error("expected pinch");
+    expect(out.factor).toBeGreaterThan(0.7);
+  });
+
+  it("a mouse wheel notch zooms one step (Chrome: deltaY 100, wheelDeltaY -120)", () => {
+    const w = new WheelReader();
+    expect(w.read(px(0, 100, { wheelDeltaY: -120 }), 0)).toEqual({ kind: "step", zoomIn: false });
+    expect(w.read(px(0, -100, { wheelDeltaY: 120 }), 30)).toEqual({ kind: "step", zoomIn: true });
+  });
+
+  it("a Firefox mouse wheel (lines) zooms one step", () => {
+    const w = new WheelReader();
+    expect(w.read({ deltaX: 0, deltaY: 3, deltaMode: 1, ctrlKey: false }, 0)).toEqual({ kind: "step", zoomIn: false });
+  });
+
+  it("after a quiet spell the next event is classified afresh", () => {
+    const w = new WheelReader();
+    expect(w.read(px(3, 5), 0)?.kind).toBe("pan");
+    expect(w.read(px(0, 100, { wheelDeltaY: -120 }), WHEEL_GESTURE_MS + 1)?.kind).toBe("step");
+  });
+
+  it("looksLikeTrackpad: fractional pixel deltas without a legacy delta (Firefox) are a trackpad's", () => {
+    expect(looksLikeTrackpad(px(0, 2.5))).toBe(true);
+    expect(looksLikeTrackpad(px(0, 48))).toBe(false);
   });
 });
